@@ -1,7 +1,6 @@
 package com.twitchunblock.tv;
 
 import android.app.Activity;
-import android.content.Context;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -13,9 +12,11 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
+import android.webkit.WebResourceResponse;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -26,6 +27,12 @@ import android.widget.FrameLayout;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Collections;
+
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
 
@@ -63,24 +70,38 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** Se ha hecho clic con el puntero en un campo de texto de una página de Twitch. */
+        /** Peticiones de inicio de sesión con código; solo a Twitch. */
         @JavascriptInterface
-        public void keyboard() {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    if (onSite()) return;
-                    web.requestFocus();
-                    web.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            InputMethodManager im =
-                                    (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-                            if (im != null) im.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT);
-                        }
-                    }, 150);
+        public String twitch(String path, String form) {
+            int status = 0;
+            String body = "";
+            if ("device".equals(path) || "token".equals(path)) {
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection) new URL("https://id.twitch.tv/oauth2/" + path).openConnection();
+                    c.setConnectTimeout(8000);
+                    c.setReadTimeout(8000);
+                    c.setRequestMethod("POST");
+                    c.setDoOutput(true);
+                    c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                    try (OutputStream out = c.getOutputStream()) {
+                        out.write(form.getBytes("UTF-8"));
+                    }
+                    status = c.getResponseCode();
+                    try (InputStream in = status < 400 ? c.getInputStream() : c.getErrorStream()) {
+                        body = readAll(in);
+                    }
+                } catch (Exception e) {
+                    status = 0;
+                } finally {
+                    if (c != null) c.disconnect();
                 }
-            });
+            }
+            try {
+                return new JSONObject().put("status", status).put("body", body).toString();
+            } catch (Exception e) {
+                return "{}";
+            }
         }
     }
 
@@ -136,10 +157,29 @@ public class MainActivity extends Activity {
 
         web.addJavascriptInterface(new Bridge(), "TVBridge");
 
+        // La web pide /config.js también a través de su "service worker".
+        ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+                return replaceConfig(request.getUrl());
+            }
+        });
+
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return replaceConfig(request.getUrl());
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                String sc = request.getUrl().getScheme();
+                Uri u = request.getUrl();
+                if ("id.twitch.tv".equals(u.getHost()) && "/oauth2/authorize".equals(u.getPath())) {
+                    // En vez de la página de Twitch: pantalla con el código.
+                    view.evaluateJavascript("window.__tvLogin&&window.__tvLogin()", null);
+                    return true;
+                }
+                String sc = u.getScheme();
                 return !("http".equals(sc) || "https".equals(sc));
             }
 
@@ -159,6 +199,19 @@ public class MainActivity extends Activity {
 
     private static boolean isSiteUrl(String url) {
         return url != null && SITE_HOST.equals(Uri.parse(url).getHost());
+    }
+
+    /** Sustituye /config.js de la web por auth.js (inicio de sesión con código). */
+    private WebResourceResponse replaceConfig(Uri url) {
+        if (!SITE_HOST.equals(url.getHost()) || !"/config.js".equals(url.getPath())) return null;
+        try {
+            WebResourceResponse r = new WebResourceResponse(
+                    "application/javascript", "utf-8", getAssets().open("auth.js"));
+            r.setResponseHeaders(Collections.singletonMap("Cache-Control", "no-store"));
+            return r;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private boolean onSite() {
@@ -244,11 +297,13 @@ public class MainActivity extends Activity {
             return;
         }
         web.evaluateJavascript(
-                "(function(){if(!document.documentElement.classList.contains('tv'))return false;"
+                "(function(){if(window.__tvLoginClose&&window.__tvLoginClose())return 'closed';"
+                        + "if(!document.documentElement.classList.contains('tv'))return false;"
                         + "window.webOSSystem={platformBack:function(){TVBridge.exit()}};return true;})()",
                 new ValueCallback<String>() {
                     @Override
                     public void onReceiveValue(String value) {
+                        if ("\"closed\"".equals(value)) return;
                         if (!"true".equals(value)) {
                             leavePage();
                             return;
@@ -269,14 +324,18 @@ public class MainActivity extends Activity {
 
     private String readAsset(String name) {
         try (InputStream in = getAssets().open(name)) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            return out.toString("UTF-8");
+            return readAll(in);
         } catch (Exception e) {
             return "";
         }
+    }
+
+    private static String readAll(InputStream in) throws java.io.IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        return out.toString("UTF-8");
     }
 
     @Override

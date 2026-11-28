@@ -111,8 +111,6 @@
     try {
       var f = t.closest ? t.closest('input,textarea,select,button,a,[tabindex]') : null;
       (f || t).focus();
-      var box = t.closest ? t.closest('input,textarea') : null;
-      if (box && !/^(button|submit|checkbox|radio)$/.test(box.type)) TVBridge.keyboard();
     } catch (_) {}
     fire(t, 'pointerup');
     fire(t, 'mouseup');
