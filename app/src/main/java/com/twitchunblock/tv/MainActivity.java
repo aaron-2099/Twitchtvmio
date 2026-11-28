@@ -29,7 +29,7 @@ import java.io.InputStream;
 
 public class MainActivity extends Activity {
 
-    private static final float TARGET_CSS_WIDTH = 1600f;
+    private static final float TARGET_CSS_WIDTH = 1920f;
     private static final String SITE_HOST = "twitchunblock-web.pages.dev";
     // tv=webos activa el modo mando de la propia web, incluido "salir" desde la portada.
     private static final String START_URL = "https://" + SITE_HOST + "/?tv=webos";
